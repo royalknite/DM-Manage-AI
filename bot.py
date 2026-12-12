@@ -2,17 +2,25 @@ import asyncio
 import os
 import logging
 import time
-from aiogram import Bot, Dispatcher, types, F, Router
-from groq import Groq
+
+from aiogram import Bot, Dispatcher, types, Router
+from google import genai
+from google.genai import types as genai_types
 from aiohttp import web
 
 # Logging setup
 logging.basicConfig(level=logging.INFO)
 
 TOKEN = os.getenv("BOT_TOKEN")
-GROQ_API_KEY = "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"
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
-client = Groq(api_key=GROQ_API_KEY)
+if not TOKEN:
+    raise ValueError("BOT_TOKEN environment variable is missing.")
+
+if not GEMINI_API_KEY:
+    raise ValueError("GEMINI_API_KEY environment variable is missing.")
+
+client = genai.Client(api_key=GEMINI_API_KEY)
 bot = Bot(token=TOKEN)
 dp = Dispatcher()
 router = Router()
@@ -23,42 +31,46 @@ user_memories = {}
 muted_chats = {}
 
 OWNER_USERNAME = "Deepam09"
+GEMINI_MODEL = "gemini-2.5-flash"
+
 
 async def get_ai_response(user_id, user_name, user_text):
     if user_id not in user_memories:
         user_memories[user_id] = []
-    
+
     history = "\n".join(user_memories[user_id][-5:])
-    
+
     system_prompt = (
-        f"Your name is Deepam, a cool and smart Indian guy. User's name is {user_name}. "
-        f"If the user is a GIRL: Talk in a very friendly, sweet, and romantic/charming way. "
-        f"If the user is a BOY: Talk like a 'Bhai' or 'Yaar'. "
-        f"Use natural Hinglish, keep it short, and use 1-2 emojis max."
+        f"Your name is Deepam, a cool and smart Indian friend. User's name is {user_name}. "
+        "If the user is a girl or boy, speak in a friendly and respectful way. "
+        "Use natural Hinglish, keep it short, and use 1-2 emojis maximum."
     )
-    
+
     try:
-        chat_completion = await asyncio.to_thread(
-            client.chat.completions.create,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": f"History: {history}\nMessage: {user_text}"}
-            ],
-            model="llama-3.3-70b-versatile",
-            temperature=0.8,
-            max_tokens=150
+        response = await asyncio.to_thread(
+            client.models.generate_content,
+            model=GEMINI_MODEL,
+            contents=f"History: {history}\nMessage: {user_text}",
+            config=genai_types.GenerateContentConfig(
+                system_instruction=system_prompt,
+                temperature=0.8,
+                max_output_tokens=150,
+            ),
         )
-        reply = chat_completion.choices[0].message.content
+
+        reply = response.text
         if reply:
             user_memories[user_id].append(f"User: {user_text}")
             user_memories[user_id].append(f"Deepam: {reply}")
             user_memories[user_id] = user_memories[user_id][-8:]
             return reply
+
     except Exception as e:
-        logging.error(f"Groq Error: {e}")
+        logging.exception("Gemini API Error: %s", e)
         return None
 
-@router.business_message(F.text)
+
+@router.business_message(types.F.text)
 async def business_handler(message: types.Message):
     chat_id = message.chat.id
     current_time = time.time()
@@ -67,34 +79,36 @@ async def business_handler(message: types.Message):
     if message.from_user and message.from_user.username == OWNER_USERNAME:
         # Commands Check
         if message.text == "/mute":
-            muted_chats[chat_id] = current_time + 86400 # 24 hours mute
+            muted_chats[chat_id] = current_time + 86400  # 24 hours mute
             await message.answer("✅ Auto-reply muted for this chat.")
             return
         elif message.text == "/unmute":
             muted_chats.pop(chat_id, None)
             await message.answer("✨ Auto-reply unmuted!")
             return
-        
+
         # AUTO-MUTE: Jab aap normal chat karein, bot 15 min ke liye silent ho jaye
-        muted_chats[chat_id] = current_time + 900 # 15 minutes
+        muted_chats[chat_id] = current_time + 900  # 15 minutes
         return
 
     # 2. BOT ACTION: Agar koi aur message bhej raha hai
     # Check if chat is muted
     if chat_id in muted_chats:
         if current_time < muted_chats[chat_id]:
-            return # Bot silent rahega
+            return  # Bot silent rahega
         else:
-            muted_chats.pop(chat_id, None) # Mute expire ho gaya
+            muted_chats.pop(chat_id, None)  # Mute expire ho gaya
 
     user_name = message.from_user.first_name if message.from_user else "User"
     reply = await get_ai_response(chat_id, user_name, message.text)
-    
+
     if reply:
         await message.answer(reply)
 
+
 async def web_handle(request):
     return web.Response(text="Deepam AI with Smart Mute is Online!")
+
 
 async def start_server():
     app = web.Application()
@@ -102,8 +116,9 @@ async def start_server():
     runner = web.AppRunner(app)
     await runner.setup()
     port = int(os.getenv("PORT", 10000))
-    site = web.TCPSite(runner, '0.0.0.0', port)
+    site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
+
 
 async def main():
     asyncio.create_task(start_server())
@@ -111,9 +126,9 @@ async def main():
     logging.info("Deepam AI with Auto-Mute Active!")
     await dp.start_polling(bot)
 
+
 if __name__ == "__main__":
     try:
         asyncio.run(main())
     except (KeyboardInterrupt, SystemExit):
         pass
-        
