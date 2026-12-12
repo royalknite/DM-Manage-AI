@@ -3,7 +3,7 @@ import os
 import logging
 import time
 
-from aiogram import Bot, Dispatcher, types, Router
+from aiogram import Bot, Dispatcher, types, Router, F
 from google import genai
 from google.genai import types as genai_types
 from aiohttp import web
@@ -70,7 +70,7 @@ async def get_ai_response(user_id, user_name, user_text):
         return None
 
 
-@router.business_message(types.F.text)
+@router.business_message(F.text)
 async def business_handler(message: types.Message):
     chat_id = message.chat.id
     current_time = time.time()
