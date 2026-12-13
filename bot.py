@@ -2,6 +2,7 @@ import asyncio
 import os
 import logging
 import time
+import re
 
 from aiogram import Bot, Dispatcher, types, Router, F
 from google import genai
@@ -27,11 +28,64 @@ router = Router()
 dp.include_router(router)
 
 user_memories = {}
-# Muted users ko track karne ke liye (chat_id: expiry_timestamp)
 muted_chats = {}
+
+# Per-chat incoming message count and IDs of replies sent by Deepam.
+message_counts = {}
+bot_message_ids = {}
 
 OWNER_USERNAME = "Deepam09"
 GEMINI_MODEL = "gemini-2.5-flash"
+
+# Any match in a message causes the whole message to be flagged.
+BLOCKED_TERMS = re.compile(
+    r"\b(?:janu(?:di)?|miss\s*you|love(?:\s*you)?|lovely)\b",
+    re.IGNORECASE,
+)
+LOVE_EMOJIS = set("❤️❤♥️💕💞💓💗💖💘💝💟😍🥰😘😗😙😚💋")
+
+
+def contains_blocked_content(text):
+    if not text:
+        return False
+    return bool(BLOCKED_TERMS.search(text)) or any(ch in LOVE_EMOJIS for ch in text)
+
+
+async def delete_bot_replies(chat_id, business_connection_id):
+    """Best-effort removal of Deepam's own business-chat replies."""
+    ids = bot_message_ids.pop(chat_id, [])
+    if not ids or not business_connection_id:
+        return
+    try:
+        # Telegram Business API only permits deletion of messages sent
+        # on behalf of the connected business account.
+        await bot.delete_business_messages(
+            business_connection_id=business_connection_id,
+            message_ids=ids,
+        )
+    except Exception:
+        logging.exception("Could not delete previous Deepam replies for chat %s", chat_id)
+
+
+async def try_delete_incoming_message(message):
+    """Try deleting the user's message; Telegram may reject this in a private DM."""
+    try:
+        await message.delete()
+        return True
+    except Exception:
+        logging.warning(
+            "Telegram did not allow deletion of incoming message %s in chat %s",
+            message.message_id,
+            message.chat.id,
+        )
+        return False
+
+
+async def clear_chat_state(chat_id, business_connection_id):
+    # Remove the conversation context used by Gemini.
+    user_memories.pop(chat_id, None)
+    # Remove Deepam's own previous replies where Telegram Business permissions allow.
+    await delete_bot_replies(chat_id, business_connection_id)
 
 
 async def get_ai_response(user_id, user_name, user_text):
@@ -82,36 +136,51 @@ async def get_ai_response(user_id, user_name, user_text):
 async def business_handler(message: types.Message):
     chat_id = message.chat.id
     current_time = time.time()
+    business_connection_id = message.business_connection_id
 
     # 1. OWNER ACTION: Agar aap message bhej rahe hain
     if message.from_user and message.from_user.username == OWNER_USERNAME:
-        # Commands Check
         if message.text == "/mute":
-            muted_chats[chat_id] = current_time + 86400  # 24 hours mute
-            await message.answer("✅ Auto-reply muted for this chat.")
+            muted_chats[chat_id] = current_time + 86400
+            await message.answer("Auto-reply muted for this chat.")
             return
         elif message.text == "/unmute":
             muted_chats.pop(chat_id, None)
-            await message.answer("✨ Auto-reply unmuted!")
+            await message.answer("Auto-reply unmuted!")
             return
 
-        # AUTO-MUTE: Jab aap normal chat karein, bot 15 min ke liye silent ho jaye
-        muted_chats[chat_id] = current_time + 900  # 15 minutes
+        muted_chats[chat_id] = current_time + 900
         return
 
     # 2. BOT ACTION: Agar koi aur message bhej raha hai
-    # Check if chat is muted
     if chat_id in muted_chats:
         if current_time < muted_chats[chat_id]:
-            return  # Bot silent rahega
-        else:
-            muted_chats.pop(chat_id, None)  # Mute expire ho gaya
+            return
+        muted_chats.pop(chat_id, None)
+
+    # Filter check happens before Gemini receives the text.
+    if contains_blocked_content(message.text):
+        await try_delete_incoming_message(message)
+        await clear_chat_state(chat_id, business_connection_id)
+        message_counts[chat_id] = 0
+        return
+
+    # Fourth message (more than three): clear Deepam's stored conversation
+    # and best-effort delete Deepam's own previous replies.
+    message_counts[chat_id] = message_counts.get(chat_id, 0) + 1
+    if message_counts[chat_id] > 3:
+        await try_delete_incoming_message(message)
+        await clear_chat_state(chat_id, business_connection_id)
+        message_counts[chat_id] = 0
+        return
 
     user_name = message.from_user.first_name if message.from_user else "User"
     reply = await get_ai_response(chat_id, user_name, message.text)
 
     if reply:
-        await message.answer(reply)
+        sent_message = await message.answer(reply)
+        if business_connection_id:
+            bot_message_ids.setdefault(chat_id, []).append(sent_message.message_id)
 
 
 async def web_handle(request):
