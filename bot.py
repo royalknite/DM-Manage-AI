@@ -50,7 +50,7 @@ db.commit()
 
 # Add/remove blocked words inside this expression.
 BLOCKED_TERMS = re.compile(
-    r"\b(?:janu(?:di)?|miss\s*you|love(?:\s*you)?|lovely)\b",
+    r"\b(?:janu(?:di)?|miss\s*you|love(?:\s*you)?|lovely|oye\s*oye\s*ji)\b",
     re.IGNORECASE,
 )
 LOVE_EMOJIS = set("❤️❤♥️💕💞💓💗💖💘💝💟😍🥰😘😗😙😚💋")
