@@ -230,7 +230,7 @@ async def business_handler(message: types.Message):
     # Count only messages from the other person. The fourth message triggers cleanup.
     new_count = get_message_count(chat_id) + 1
     set_message_count(chat_id, new_count)
-    if new_count > 3:
+    if new_count > 1:
         await delete_entire_tracked_chat(
             chat_id, business_connection_id, current_message_id=message.message_id
         )
