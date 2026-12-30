@@ -45,7 +45,7 @@ OWNER_USERNAME = "Deepam09"
 GEMINI_MODEL = "gemini-2.5-flash"
 
 # True = AI chat + media saver; False = media saver only (AI replies off).
-AI_CHAT_ENABLED = True
+AI_CHAT_ENABLED = False
 
 # Persist message IDs and message counts across normal bot restarts.
 db = sqlite3.connect(
