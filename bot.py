@@ -9,22 +9,11 @@ from aiogram import Bot, Dispatcher, types, Router
 from google import genai
 from google.genai import types as genai_types
 from aiohttp import web
-from io import BytesIO
-
-try:
-    from telethon import TelegramClient
-    from telethon.sessions import StringSession
-except ImportError:
-    TelegramClient = None
-    StringSession = None
 
 logging.basicConfig(level=logging.INFO)
 
 TOKEN = os.getenv("BOT_TOKEN")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-API_ID = os.getenv("API_ID")
-API_HASH = os.getenv("API_HASH")
-STRING_SESSION = os.getenv("STRING_SESSION")
 
 if not TOKEN:
     raise ValueError("BOT_TOKEN environment variable is missing.")
@@ -32,7 +21,6 @@ if not GEMINI_API_KEY:
     raise ValueError("GEMINI_API_KEY environment variable is missing.")
 
 client = genai.Client(api_key=GEMINI_API_KEY)
-user_client = None
 bot = Bot(token=TOKEN)
 dp = Dispatcher()
 router = Router()
@@ -43,9 +31,6 @@ muted_chats = {}
 
 OWNER_USERNAME = "Deepam09"
 GEMINI_MODEL = "gemini-2.5-flash"
-
-# True = AI chat + media saver; False = media saver only (AI replies off).
-AI_CHAT_ENABLED = False
 
 # Persist message IDs and message counts across normal bot restarts.
 db = sqlite3.connect(
@@ -165,50 +150,6 @@ async def delete_entire_tracked_chat(chat_id, business_connection_id, current_me
     return False
 
 
-SAVE_COMMANDS = {".op", ".😍❤️", ".wow", ".nyc"}
-
-
-def is_save_command(value):
-    return (value or "").strip().casefold() in {x.casefold() for x in SAVE_COMMANDS}
-
-
-async def save_replied_media(message):
-    """Save accessible, ordinary replied-to media to the owner's Saved Messages."""
-    if user_client is None:
-        await message.answer("Media Saver configured nahi hai. API_ID, API_HASH aur STRING_SESSION set karein.")
-        return
-    target = message.reply_to_message
-    if not target:
-        await message.answer("Photo/Video par reply karke save command bhejein.")
-        return
-    if target.has_protected_content:
-        await message.answer("Protected media save nahi kiya ja sakta.")
-        return
-    if not (target.photo or target.video or target.document or target.animation):
-        await message.answer("Reply kiya gaya message supported photo/video nahi hai.")
-        return
-    try:
-        remote = await user_client.get_messages(message.chat.id, ids=target.message_id)
-        if not remote or not remote.media:
-            await message.answer("Media user session se accessible nahi hai.")
-            return
-        ttl = getattr(remote.media, "ttl_seconds", None)
-        if ttl or getattr(remote, "ttl_period", None):
-            await message.answer("View-once / self-destructing media save nahi kiya ja sakta.")
-            return
-        data = await user_client.download_media(remote, file=bytes)
-        if not data:
-            await message.answer("Media download nahi ho paya.")
-            return
-        file_obj = BytesIO(data)
-        file_obj.name = "saved_video.mp4" if (target.video or target.animation) else ("saved_photo.jpg" if target.photo else "saved_media")
-        await user_client.send_file("me", file_obj, caption="Saved via DM-Manage-AI")
-        await message.answer("Saved Messages mein save ho gaya.")
-    except Exception:
-        logging.exception("Reply media save failed")
-        await message.answer("Media save nahi ho paya. Session/access aur chat permissions check karein.")
-
-
 async def get_ai_response(user_id, user_name, user_text):
     if user_id not in user_memories:
         user_memories[user_id] = []
@@ -270,9 +211,6 @@ async def business_handler(message: types.Message):
 
     # Owner messages are recorded for cleanup but do not count toward the limit.
     if is_owner:
-        if is_save_command(message_text):
-            await save_replied_media(message)
-            return
         if message_text == "/mute":
             muted_chats[chat_id] = current_time + 86400
             return
@@ -304,10 +242,6 @@ async def business_handler(message: types.Message):
             return
         muted_chats.pop(chat_id, None)
 
-    # Keep media-save commands available even when AI chat is disabled.
-    if not AI_CHAT_ENABLED:
-        return
-
     user_name = message.from_user.first_name if message.from_user else "User"
     reply = await get_ai_response(chat_id, user_name, message_text)
     if reply:
@@ -330,15 +264,6 @@ async def start_server():
 
 
 async def main():
-    global user_client
-    if API_ID and API_HASH and STRING_SESSION:
-        if TelegramClient is None:
-            raise RuntimeError("Install Telethon to enable Saved Messages media saving.")
-        user_client = TelegramClient(StringSession(STRING_SESSION), int(API_ID), API_HASH)
-        await user_client.start()
-        logging.info("Optional Saved Messages media client started.")
-    else:
-        logging.warning("Saved Messages media saver disabled: API_ID/API_HASH/STRING_SESSION not configured.")
     asyncio.create_task(start_server())
     await bot.delete_webhook(drop_pending_updates=True)
     logging.info("Deepam AI with Auto-Mute Active!")
